@@ -257,6 +257,7 @@
     .tagline { margin:19px 0 10px; font-size:clamp(20px,2vw,26px); font-weight:600; letter-spacing:-.6px; }
     .description { max-width:490px; margin:0 auto; font-size:16px; line-height:1.7; color:var(--muted); text-wrap:pretty; }
     .download-wrap { margin:29px 0 0; }
+    .release-meta { margin:12px 0 0; font-size:13px; color:var(--muted); min-height:18px; }
 
     .download {
       display:inline-flex;
@@ -493,6 +494,7 @@
             <span class="download-text">Download</span>
             <span class="version" id="app-version"></span>
           </a>
+          <p class="release-meta" id="release-meta" aria-live="polite"></p>
         </div>
 
         <ul class="features" aria-label="Fitur aplikasi">
@@ -518,91 +520,41 @@
       const brandEasterEgg = document.getElementById("brand-easter-egg");
       const versionEl = document.getElementById("app-version");
       const downloadLink = document.getElementById("download-link");
+      const releaseMetaEl = document.getElementById("release-meta");
       const themeMeta = document.querySelector('meta[name="theme-color"]');
 
-      // ===== GitHub Release otomatis =====
-      // Membandingkan setiap segmen sebagai bilangan bulat, bukan teks.
-      // Contoh: 1.5.11 lebih baru daripada 1.5.7.
-      const RELEASE_CACHE_KEY = "bel-otomatis-github-release-v3";
-      // Cache hanya dipakai agar tombol langsung terisi dan sebagai fallback jika GitHub gagal.
-      // Setiap halaman dibuka, GitHub tetap dicek agar perubahan nama asset pada tag yang sama ikut terbaca.
+      // ===== GitHub Release otomatis (bebas limit API via release.json) =====
+      const RELEASE_CACHE_KEY = "bel-otomatis-github-release-v4";
 
-      function parseNumericVersion(tag) {
-        const clean = String(tag || "").trim().replace(/^v/i, "");
-        const match = clean.match(/^(\d+(?:\.\d+)*)(?:[-+].*)?$/);
-        if (!match) return null;
-
-        const segments = match[1].split(".").map(part => Number.parseInt(part, 10));
-        if (segments.some(number => !Number.isFinite(number))) return null;
-
-        return {
-          segments,
-          normalized: segments.join(".")
-        };
+      function formatSizeMb(bytes) {
+        const num = Number(bytes);
+        if (!Number.isFinite(num) || num <= 0) return "";
+        const mb = num / (1024 * 1024);
+        return `${new Intl.NumberFormat("id-ID", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(mb)} MB`;
       }
 
-      function compareVersionSegments(a, b) {
-        const length = Math.max(a.length, b.length);
-        for (let i = 0; i < length; i += 1) {
-          const left = a[i] ?? 0;
-          const right = b[i] ?? 0;
-          if (left !== right) return left > right ? 1 : -1;
-        }
-        return 0;
-      }
-
-      function selectHighestStableRelease(releases) {
-        const stable = Array.isArray(releases)
-          ? releases.filter(release => release && !release.draft && !release.prerelease)
-          : [];
-
-        const numeric = stable
-          .map(release => ({ release, version: parseNumericVersion(release.tag_name) }))
-          .filter(item => item.version);
-
-        numeric.sort((a, b) => {
-          const versionOrder = compareVersionSegments(b.version.segments, a.version.segments);
-          if (versionOrder !== 0) return versionOrder;
-          return new Date(b.release.published_at || 0) - new Date(a.release.published_at || 0);
-        });
-
-        if (numeric.length) return numeric[0];
-        if (!stable.length) return null;
-
-        // Fallback jika tag tidak berbentuk versi angka: gunakan release terbaru dari GitHub.
-        const release = stable[0];
-        return {
-          release,
-          version: {
-            segments: [],
-            normalized: String(release.tag_name || "").trim().replace(/^v/i, "")
-          }
-        };
-      }
-
-      function chooseReleaseAsset(assets) {
-        if (!Array.isArray(assets) || !assets.length) return null;
-        const priorities = [".exe", ".msi", ".zip"];
-
-        for (const extension of priorities) {
-          const match = assets.find(asset =>
-            String(asset?.name || "").toLowerCase().endsWith(extension)
-          );
-          if (match) return match;
-        }
-
-        return assets[0] || null;
+      function formatReleaseDate(isoDate) {
+        if (!isoDate) return "";
+        const date = new Date(isoDate);
+        if (Number.isNaN(date.getTime())) return "";
+        return `Dirilis ${new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "long", year: "numeric" }).format(date)}`;
       }
 
       function applyReleaseData(data) {
         if (!data || !data.version) return false;
+        const cleanVersion = String(data.version).trim().replace(/^v/i, "");
 
-        versionEl.textContent = `v${data.version}`;
+        versionEl.textContent = `v${cleanVersion}`;
         downloadLink.href = data.downloadUrl || data.releaseUrl || "#";
-        downloadLink.setAttribute("aria-label", `Download Bel Otomatis versi ${data.version}`);
+        downloadLink.setAttribute("aria-label", `Download Bel Otomatis versi ${cleanVersion}`);
         downloadLink.title = data.assetName
           ? `Download ${data.assetName}`
-          : `Bel Otomatis v${data.version}`;
+          : `Bel Otomatis v${cleanVersion}`;
+
+        if (releaseMetaEl) {
+          const parts = [formatSizeMb(data.size), formatReleaseDate(data.publishedAt)].filter(Boolean);
+          releaseMetaEl.textContent = parts.join(" · ");
+        }
         return Boolean(data.downloadUrl || data.releaseUrl);
       }
 
@@ -629,48 +581,40 @@
 
       async function loadLatestRelease() {
         const cached = readReleaseCache();
-
-        // Tampilkan cache lebih dulu agar tombol siap tanpa menunggu jaringan.
-        // Namun JANGAN berhenti di cache: setiap pemuatan halaman tetap mengecek GitHub.
         if (cached?.data) applyReleaseData(cached.data);
 
         const owner = encodeURIComponent(APP_CONFIG.githubOwner);
         const repo = encodeURIComponent(APP_CONFIG.githubRepo);
-        const apiUrl = `https://api.github.com/repos/${owner}/${repo}/releases?per_page=30`;
+        const jsonUrl = `https://raw.githubusercontent.com/${owner}/${repo}/main/release.json`;
 
         try {
-          const response = await fetch(apiUrl, {
-            headers: {
-              Accept: "application/vnd.github+json",
-              "X-GitHub-Api-Version": "2022-11-28"
-            },
-            cache: "no-store"
-          });
+          const response = await fetch(jsonUrl, { cache: "no-store" });
+          if (!response.ok) throw new Error(`release.json: ${response.status}`);
 
-          if (!response.ok) throw new Error(`GitHub API: ${response.status}`);
+          const info = await response.json();
+          const cleanVersion = String(info?.version || "").trim().replace(/^v/i, "");
+          if (!cleanVersion) throw new Error("Versi pada release.json kosong.");
 
-          const releases = await response.json();
-          const selected = selectHighestStableRelease(releases);
-          if (!selected) throw new Error("Release stabil belum tersedia.");
-
-          const asset = chooseReleaseAsset(selected.release.assets);
           const data = {
-            version: selected.version.normalized || String(selected.release.tag_name || "").replace(/^v/i, ""),
-            downloadUrl: asset?.browser_download_url || "",
-            assetName: asset?.name || "",
-            releaseUrl: selected.release.html_url || `https://github.com/${APP_CONFIG.githubOwner}/${APP_CONFIG.githubRepo}/releases/latest`
+            version: cleanVersion,
+            downloadUrl: info.downloadUrl || `https://github.com/${APP_CONFIG.githubOwner}/${APP_CONFIG.githubRepo}/releases/download/v${cleanVersion}/BelOtomatis_v${cleanVersion}.exe`,
+            assetName: info.assetName || `BelOtomatis_v${cleanVersion}.exe`,
+            size: Number(info.size || 0),
+            publishedAt: info.publishedAt || "",
+            releaseUrl: info.releaseUrl || `https://github.com/${APP_CONFIG.githubOwner}/${APP_CONFIG.githubRepo}/releases/tag/v${cleanVersion}`
           };
 
           applyReleaseData(data);
           writeReleaseCache(data);
         } catch (error) {
-          console.warn("Tidak dapat membaca GitHub Release:", error);
+          console.warn("Tidak dapat membaca release.json:", error);
 
           if (!cached?.data) {
             versionEl.textContent = "GitHub";
             downloadLink.href = `https://github.com/${APP_CONFIG.githubOwner}/${APP_CONFIG.githubRepo}/releases/latest`;
             downloadLink.setAttribute("aria-label", "Buka release terbaru Bel Otomatis di GitHub");
             downloadLink.title = "Buka GitHub Releases";
+            if (releaseMetaEl) releaseMetaEl.textContent = "";
           }
         }
       }
