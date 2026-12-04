@@ -1,0 +1,60 @@
+name: Update release.json
+
+on:
+  release:
+    types: [published, edited, released]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-release-json:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate release.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          node - << 'EOF'
+          const fs = require('node:fs');
+          const { execSync } = require('node:child_process');
+
+          const repo = process.env.REPO;
+          const raw = execSync(`gh api repos/${repo}/releases/latest`, { encoding: 'utf8' });
+          const rel = JSON.parse(raw);
+          const tag = String(rel.tag_name || '').trim();
+          const version = tag.replace(/^v/i, '');
+          const assets = Array.isArray(rel.assets) ? rel.assets : [];
+          const pick = (ext) => assets.find(a => String(a.name || '').toLowerCase().endsWith(ext));
+          const asset = pick('.exe') || pick('.msi') || pick('.zip') || assets[0] || {};
+
+          const output = {
+            version,
+            tag,
+            assetName: asset.name || '',
+            downloadUrl: asset.browser_download_url || rel.html_url || '',
+            size: Number(asset.size || 0),
+            publishedAt: rel.published_at || rel.created_at || '',
+            releaseUrl: rel.html_url || ''
+          };
+
+          fs.writeFileSync('release.json', JSON.stringify(output, null, 2) + '\n', 'utf8');
+          console.log('Generated release.json:', output);
+          EOF
+
+      - name: Commit and push release.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add release.json
+          if git diff --cached --quiet; then
+            echo "Tidak ada perubahan pada release.json."
+          else
+            git commit -m "chore: update release.json otomatis"
+            git push
+          fi
